@@ -1,0 +1,11 @@
+# 签名材料与大文件绝不入库
+*.p12
+*.jks
+*.keystore
+*.apk
+*.orig
+*.log
+patch_report.json
+__pycache__/
+*.pyc
+.DS_Store
