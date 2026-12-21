@@ -70,6 +70,22 @@ cp hongguo_noad_signed.apk "/c/Users/Administrator/Documents/MuMu共享文件夹
 - `mumu-cli sh` 对含空格复合命令解析有缺陷，尽量用单条简单命令。
 - ADB 调试为 local 模式时端口不通，用 `mumu-cli sh` 通道。
 
+### 备选通道：MuMuManager（`mumu-cli` 不支持 `--vmindex` 时）
+
+```bash
+MGR="/d/Program Files/Netease/MuMu/nx_main/MuMuManager.exe"
+"$MGR" info --vmindex 0                                                   # 查 adb_port / 状态
+"$MGR" sh --vmindex 0 --cmd "dumpsys package com.phoenix.read | grep versionName"
+"$MGR" sh --vmindex 0 --cmd "pm install -r /sdcard/Download/app_signed.apk"
+"$MGR" sh --vmindex 0 --cmd "logcat -c"
+"$MGR" sh --vmindex 0 --cmd "am start -n com.phoenix.read/com.dragon.read.pages.splash.SplashActivity"
+"$MGR" sh --vmindex 0 --cmd "input tap 112 1540"                          # 900x1600 屏，四个 tab x≈112/337/562/787
+"$MGR" sh --vmindex 0 --cmd "dumpsys window | grep mCurrentFocus"
+"$MGR" sh --vmindex 0 --cmd "screencap -p /sdcard/Download/shot.png"
+```
+
+`monkey -p com.phoenix.read` 常拉不起应用（停在桌面），用显式 launcher 的 `am start -n` 更可靠。
+
 ## 截图验证
 
 ```bash
@@ -87,6 +103,75 @@ cp "/c/Users/Administrator/Documents/MuMu共享文件夹/Download/shot.png" ./sh
 - [ ] 收藏/评论/点赞/分享/选集/倍速/全屏正常
 - [ ] 激励看广告得金币入口仍可用（未改动）
 - [ ] 原版 APK 已备份到 `hongguo_base_backup.apk`
+
+## 真机（arm64）发布要点
+
+从模拟器导出的 base.apk **不是 x86 专用包**。红果短剧在 MuMu 里跑的是 `arm64-v8a` 库，
+由 houdini 转译执行。先确认，别凭模拟器猜：
+
+```bash
+BT="/d/Android/Sdk/build-tools/35.0.0"
+"$BT/aapt2.exe" dump badging out_signed.apk | grep -E "native-code|minSdk|targetSdk"
+# native-code: 'arm64-v8a'   ← 手机可直接装
+```
+
+若真出现 `native-code: 'x86_64'`，说明拿到的是模拟器专用分体包：从官网/应用商店拉
+**同版本号**的 arm64 全量包，先对它解包重打补丁，或只替换 `lib/arm64-v8a/` 下同名 `.so`。
+
+### 16KB 页对齐（Android 15 真机装不上/装后崩溃的首要原因）
+
+`targetSdk=35` 的包在 16KB page size 设备上要求 `.so` 按 16KB 对齐。`zipalign -p 4`
+只做 4KB 对齐，装到这类机型会报 `INSTALL_FAILED_INVALID_APK` 或解析失败。
+`-P` 与 `-p` **不能同时用**：
+
+```bash
+# 正确：16KB 页对齐（不带 -p）
+"$BT/zipalign.exe" -P 16 -f 4 app_unsigned.apk app_aligned.apk
+"$BT/zipalign.exe" -c -P 16 -v 4 app_aligned.apk | tail -3   # Verification succesful
+```
+
+ELF 段自身的 `p_align` 也要够 16384。快速体检（官方包本身就有几个 4KB 的第三方库，
+只要数量和官方一致就不算我们引入的问题）：
+
+```bash
+python - <<'PY'
+import zipfile,struct
+z=zipfile.ZipFile('app_aligned.apk')
+bad=[]
+for n in z.namelist():
+    if not (n.startswith('lib/arm64-v8a/') and n.endswith('.so')): continue
+    d=z.read(n)
+    e_phoff=struct.unpack_from('<Q',d,0x20)[0]; es=struct.unpack_from('<H',d,0x36)[0]
+    num=struct.unpack_from('<H',d,0x38)[0]
+    al=[]
+    for i in range(num):
+        o=e_phoff+i*es
+        if struct.unpack_from('<I',d,o)[0]==1: al.append(struct.unpack_from('<Q',d,o+48)[0])
+    if al and max(al)<16384: bad.append((n,hex(max(al))))
+print('4KB-only libs:',len(bad))
+for x in bad[:10]: print(' ',x)
+PY
+```
+
+### 签名与安装
+
+```bash
+# v1+v2+v3 全开，v4 不需要
+java -jar "$BT/lib/apksigner.jar" sign --ks ks.p12 --ks-type PKCS12 \
+  --ks-key-alias <alias> --ks-pass "pass:$PW" --key-pass "pass:$PW" \
+  --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
+  --out app_signed.apk app_aligned.apk
+java -jar "$BT/lib/apksigner.jar" verify -v app_signed.apk    # v1/v2/v3 均 true
+```
+
+真机安装：
+
+```bash
+adb uninstall com.phoenix.read          # 签名不同，必须先卸载（会清数据）
+adb install -r app_signed.apk           # ~180MB，USB2 约 1-2 分钟
+```
+
+用微信/QQ 传 APK 常被改名或截断，导致「解析包错误」——用数据线、网盘直链或 Adb 推送。
 
 ## 大 APK 的坑
 
